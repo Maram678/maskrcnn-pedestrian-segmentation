@@ -166,7 +166,8 @@ Changed, with the reason:
 
 - **Not re-run.** The corrected pipeline has only been exercised by the tests on synthetic images. Its accuracy on Penn-Fudan is not known yet.
 - **Very small dataset.** With about 25 test images, mAP will move noticeably with the seed. A single split is not a reliable estimate; cross-validation would be better.
-- **The COCO weights already know people.** COCO has a person class, so with the default weights the result measures adaptation of an exis- **Schedule not tuned.** The step size of 8 epochs was chosen by reasoning about the 20-epoch budget, not by experiment; `lr_step_size`, `lr_gamma` and `epochs` are worth tuning together. because 20 epochs is the author's setting and the schedule is the tutorial's; `lr_step_size` and `epochs` are worth tuning together.
+- **The COCO weights already know people.** COCO has a person class, so with the default weights the result measures how well an existing person detector adapts to this dataset, not how well the model learns pedestrians from scratch.
+- **Schedule not tuned.** The step size of 8 epochs was chosen by reasoning about the 20-epoch budget, not by experiment; `lr_step_size`, `lr_gamma` and `epochs` are worth tuning together.
 - **One class, one kind of scene.** The images are street and campus scenes with upright, mostly unoccluded pedestrians.
 - **Not deterministic.** Seeds are set, but GPU runs of Mask R-CNN can still differ slightly from one run to the next.
 

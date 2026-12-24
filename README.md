@@ -181,3 +181,7 @@ Changed, with the reason:
 ## Source
 
 Refactored from my Kaggle notebook, [Mask_RCNN_Segmentation](https://www.kaggle.com/code/maramkhalid67/mask-rcnn-segmentation). A cleaned copy is in [`notebooks/mask_rcnn_segmentation.ipynb`](notebooks/mask_rcnn_segmentation.ipynb).
+
+## Licence
+
+Released under the [MIT License](LICENSE).

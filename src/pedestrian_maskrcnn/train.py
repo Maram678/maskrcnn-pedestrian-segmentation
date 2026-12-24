@@ -1,0 +1,98 @@
+"""Fine-tune Mask R-CNN: python -m pedestrian_maskrcnn.train --config configs/default.yaml"""
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+import torch
+
+from pedestrian_maskrcnn.data import (
+    build_dataloaders,
+    list_image_names,
+    save_split,
+    split_file_names,
+)
+from pedestrian_maskrcnn.evaluate import evaluate_model
+from pedestrian_maskrcnn.model import build_model
+from pedestrian_maskrcnn.utils import get_device, load_config, save_checkpoint, set_seed
+
+
+def train_one_epoch(model, loader, optimizer, device):
+    """Run one pass over the training loader and return the mean total loss."""
+    model.train()
+    epoch_loss = 0.0
+    for batch_images, batch_targets in loader:
+        batch_images = [image.to(device) for image in batch_images]
+        batch_targets = [
+            {key: value.to(device) for key, value in target.items()} for target in batch_targets
+        ]
+        # In train mode the model returns its classification, box, mask and RPN losses.
+        loss = sum(model(batch_images, batch_targets).values())
+        if not math.isfinite(loss.item()):
+            raise RuntimeError(f"Training loss became {loss.item()}; try a lower learning rate")
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        epoch_loss += loss.item()
+    return epoch_loss / len(loader)
+
+
+def train(config):
+    """Train, evaluate on validation after every epoch and keep the best checkpoint."""
+    set_seed(config["seed"])
+    device = get_device()
+    data_cfg, settings = config["data"], config["training"]
+    output_dir = Path(settings["output_dir"])
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    split = split_file_names(
+        list_image_names(data_cfg["root"]),
+        data_cfg["val_size"],
+        data_cfg["test_size"],
+        config["seed"],
+    )
+    save_split(split, output_dir / "split.json")
+    loaders = build_dataloaders(data_cfg, split)
+
+    model = build_model(**config["model"]).to(device)
+    optimizer = torch.optim.SGD(
+        [parameter for parameter in model.parameters() if parameter.requires_grad],
+        lr=settings["learning_rate"],
+        momentum=settings["momentum"],
+        weight_decay=settings["weight_decay"],
+    )
+    scheduler = torch.optim.lr_scheduler.StepLR(
+        optimizer, step_size=settings["lr_step_size"], gamma=settings["lr_gamma"]
+    )
+
+    history, best_mask_map = [], -math.inf
+    for epoch in range(1, settings["epochs"] + 1):
+        learning_rate = optimizer.param_groups[0]["lr"]
+        train_loss = train_one_epoch(model, loaders["train"], optimizer, device)
+        scheduler.step()
+        val_metrics = evaluate_model(
+            model, loaders["val"], device, config["inference"]["mask_threshold"]
+        )
+        history.append(
+            {"epoch": epoch, "learning_rate": learning_rate, "train_loss": train_loss}
+            | {f"val_{name}": value for name, value in val_metrics.items()}
+        )
+        print(
+            f"Epoch {epoch}/{settings['epochs']} | loss {train_loss:.4f} | lr {learning_rate:g}"
+            f" | val box mAP {val_metrics['box_map']:.4f} | val mask mAP"
+            f" {val_metrics['mask_map']:.4f}"
+        )
+        # The task is segmentation, so the mask metric decides which epoch is kept.
+        if val_metrics["mask_map"] > best_mask_map:
+            best_mask_map = val_metrics["mask_map"]
+            save_checkpoint(output_dir / "best.pt", model, config, epoch, val_metrics)
+
+    (output_dir / "history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
+    return history
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", default="configs/default.yaml")
+    train(load_config(parser.parse_args().config))

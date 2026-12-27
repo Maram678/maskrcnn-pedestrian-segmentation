@@ -25,8 +25,12 @@ from pedestrian_maskrcnn.utils import (
 )
 
 
-def train_one_epoch(model, loader, optimizer, device):
-    """Run one pass over the training loader and return the mean total loss."""
+def train_one_epoch(model, loader, optimizer, device, warmup=None):
+    """Run one pass over the training loader and return the mean total loss.
+
+    warmup, if given, is a per-iteration learning-rate scheduler that is stepped after
+    every batch until it has run its course.
+    """
     model.train()
     epoch_loss = 0.0
     for batch_images, batch_targets in loader:
@@ -41,8 +45,39 @@ def train_one_epoch(model, loader, optimizer, device):
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
+        if warmup is not None and warmup.last_epoch < warmup.total_iters:
+            warmup.step()
         epoch_loss += loss.item()
     return epoch_loss / len(loader)
+
+
+def build_scheduler(optimizer, settings):
+    """Per-epoch schedule: "step" (StepLR, the default) or "cosine" (to zero over all epochs)."""
+    kind = settings.get("lr_schedule", "step")
+    if kind == "step":
+        return torch.optim.lr_scheduler.StepLR(
+            optimizer, step_size=settings["lr_step_size"], gamma=settings["lr_gamma"]
+        )
+    if kind == "cosine":
+        return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=settings["epochs"])
+    raise ValueError(f"Unknown lr_schedule: {kind}")
+
+
+def build_warmup(optimizer, settings, iterations_per_epoch):
+    """Linear learning-rate warm-up over the first iterations of epoch 1, or None.
+
+    The warm-up is kept inside the first epoch so it never overlaps the per-epoch schedule.
+    """
+    iterations = settings.get("warmup_iters", 0)
+    if not iterations:
+        return None
+    if iterations > iterations_per_epoch:
+        raise ValueError(
+            f"warmup_iters={iterations} is longer than one epoch ({iterations_per_epoch} batches)"
+        )
+    return torch.optim.lr_scheduler.LinearLR(
+        optimizer, start_factor=settings.get("warmup_factor", 0.001), total_iters=iterations
+    )
 
 
 def train(config):
@@ -69,15 +104,16 @@ def train(config):
         momentum=settings["momentum"],
         weight_decay=settings["weight_decay"],
     )
-    scheduler = torch.optim.lr_scheduler.StepLR(
-        optimizer, step_size=settings["lr_step_size"], gamma=settings["lr_gamma"]
-    )
+    scheduler = build_scheduler(optimizer, settings)
+    warmup = build_warmup(optimizer, settings, len(loaders["train"]))
 
     history, best_mask_map = [], -math.inf
     for epoch in range(1, settings["epochs"] + 1):
         learning_rate = optimizer.param_groups[0]["lr"]
         started = time.perf_counter()
-        train_loss = train_one_epoch(model, loaders["train"], optimizer, device)
+        train_loss = train_one_epoch(
+            model, loaders["train"], optimizer, device, warmup if epoch == 1 else None
+        )
         scheduler.step()
         val_metrics = evaluate_model(
             model, loaders["val"], device, config["inference"]["mask_threshold"]

@@ -9,6 +9,7 @@ import torch
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 from torchvision.ops import masks_to_boxes
+from torchvision.transforms import ColorJitter
 from torchvision.transforms.functional import to_tensor
 
 IMAGE_DIR = "PNGImages"
@@ -87,10 +88,17 @@ class PennFudanDataset(Dataset):
     The mask PNG stores 0 for background and a different integer for each person.
     """
 
-    def __init__(self, root, file_names=None, hflip_prob=0.0):
+    def __init__(self, root, file_names=None, hflip_prob=0.0, color_jitter=0.0):
         self.root = Path(root)
         self.file_names = list(file_names) if file_names is not None else list_image_names(root)
         self.hflip_prob = hflip_prob
+        # Random brightness, contrast and saturation changes of up to +-color_jitter;
+        # they change pixel values only, so boxes and masks stay as they are.
+        self.color_jitter = (
+            ColorJitter(brightness=color_jitter, contrast=color_jitter, saturation=color_jitter)
+            if color_jitter > 0
+            else None
+        )
 
     def __len__(self):
         return len(self.file_names)
@@ -125,6 +133,8 @@ class PennFudanDataset(Dataset):
         }
         if self.hflip_prob > 0 and torch.rand(1).item() < self.hflip_prob:
             image, target = horizontal_flip(image, target)
+        if self.color_jitter is not None:
+            image = self.color_jitter(image)
         return image, target
 
 
@@ -134,7 +144,7 @@ def collate_fn(batch):
 
 
 def build_dataloaders(data_cfg, split):
-    """Create one loader per split; only the training loader shuffles and flips."""
+    """Create one loader per split; only the training loader shuffles and augments."""
     loaders = {}
     for name in SPLIT_NAMES:
         is_train = name == "train"
@@ -142,6 +152,7 @@ def build_dataloaders(data_cfg, split):
             data_cfg["root"],
             split[name],
             hflip_prob=data_cfg.get("hflip_prob", 0.0) if is_train else 0.0,
+            color_jitter=data_cfg.get("color_jitter", 0.0) if is_train else 0.0,
         )
         loaders[name] = DataLoader(
             dataset,

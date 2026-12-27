@@ -27,7 +27,7 @@ from pedestrian_maskrcnn.data import (
 from pedestrian_maskrcnn.evaluate import REPORTED_METRICS, evaluate, mean_average_precision
 from pedestrian_maskrcnn.model import build_model
 from pedestrian_maskrcnn.predict import Predictor
-from pedestrian_maskrcnn.train import train
+from pedestrian_maskrcnn.train import build_scheduler, build_warmup, train
 from pedestrian_maskrcnn.utils import apply_overrides, load_checkpoint, save_checkpoint
 
 HEIGHT, WIDTH = 64, 96
@@ -417,3 +417,64 @@ def test_coco_person_baseline_reports_map_on_a_saved_split(trained, monkeypatch)
     report = evaluate_coco_person(config, load_split(output_dir / "split.json"), "test", model)
     assert report["split"] == "test" and report["images"] == 2
     assert all(0.0 <= report[name] <= 1.0 for name in REPORTED_METRICS)
+
+
+def test_color_jitter_changes_pixels_only_and_only_when_asked(tmp_path):
+    write_sample(tmp_path, "FudanPed00001", PEOPLE)
+    plain_image, plain = PennFudanDataset(tmp_path)[0]
+    torch.manual_seed(0)
+    jittered_image, jittered = PennFudanDataset(tmp_path, color_jitter=0.4)[0]
+    assert jittered_image.shape == plain_image.shape
+    assert not torch.equal(jittered_image, plain_image)
+    assert 0.0 <= jittered_image.min() and jittered_image.max() <= 1.0
+    assert torch.equal(jittered["boxes"], plain["boxes"])
+    assert torch.equal(jittered["masks"], plain["masks"])
+
+
+def _optimizer(lr=0.005):
+    return torch.optim.SGD([nn.Parameter(torch.zeros(1))], lr=lr, momentum=0.9)
+
+
+def test_default_schedule_is_unchanged_step_lr_without_warmup():
+    settings = {"epochs": 20, "lr_step_size": 8, "lr_gamma": 0.1}
+    optimizer = _optimizer()
+    scheduler = build_scheduler(optimizer, settings)
+    assert build_warmup(optimizer, settings, 60) is None
+    rates = []
+    for _ in range(20):
+        rates.append(optimizer.param_groups[0]["lr"])
+        optimizer.step()
+        scheduler.step()
+    assert rates[0] == rates[7] == pytest.approx(0.005)
+    assert rates[8] == pytest.approx(0.0005) and rates[16] == pytest.approx(0.00005)
+
+
+def test_warmup_ramps_up_in_the_first_epoch_then_cosine_decays():
+    settings = {
+        "epochs": 4,
+        "lr_schedule": "cosine",
+        "warmup_iters": 5,
+        "warmup_factor": 0.01,
+        "lr_step_size": 8,
+        "lr_gamma": 0.1,
+    }
+    optimizer = _optimizer()
+    scheduler = build_scheduler(optimizer, settings)
+    warmup = build_warmup(optimizer, settings, iterations_per_epoch=10)
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(0.00005)
+    for _ in range(10):  # one epoch of batches, as train_one_epoch steps it
+        optimizer.step()
+        if warmup.last_epoch < warmup.total_iters:
+            warmup.step()
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(0.005)
+    per_epoch = []
+    for _ in range(4):
+        scheduler.step()
+        per_epoch.append(optimizer.param_groups[0]["lr"])
+    assert per_epoch[0] < 0.005 and per_epoch == sorted(per_epoch, reverse=True)
+    assert per_epoch[-1] == pytest.approx(0.0, abs=1e-12)
+
+    with pytest.raises(ValueError, match="longer than one epoch"):
+        build_warmup(_optimizer(), settings, iterations_per_epoch=3)
+    with pytest.raises(ValueError, match="Unknown lr_schedule"):
+        build_scheduler(_optimizer(), {**settings, "lr_schedule": "linear"})

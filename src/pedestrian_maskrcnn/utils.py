@@ -19,6 +19,28 @@ def load_config(path):
         return yaml.safe_load(file)
 
 
+def apply_overrides(config, overrides):
+    """Change config values in place from "section.key=value" strings.
+
+    Values are read as YAML, so "null" becomes None and "0.5" a float. Only keys that
+    already exist can be set, which catches typos.
+    """
+    for item in overrides or ():
+        key, separator, raw_value = item.partition("=")
+        if not separator:
+            raise ValueError(f"Override must look like section.key=value, got: {item}")
+        *parents, last = key.split(".")
+        node = config
+        for part in parents:
+            if not isinstance(node.get(part), dict):
+                raise KeyError(f"Unknown config key: {key}")
+            node = node[part]
+        if last not in node:
+            raise KeyError(f"Unknown config key: {key}")
+        node[last] = yaml.safe_load(raw_value)
+    return config
+
+
 def set_seed(seed):
     """Seed Python, NumPy and PyTorch."""
     random.seed(seed)

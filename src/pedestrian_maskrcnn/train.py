@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import time
 from pathlib import Path
 
 import torch
@@ -15,7 +16,13 @@ from pedestrian_maskrcnn.data import (
 )
 from pedestrian_maskrcnn.evaluate import evaluate_model
 from pedestrian_maskrcnn.model import build_model
-from pedestrian_maskrcnn.utils import get_device, load_config, save_checkpoint, set_seed
+from pedestrian_maskrcnn.utils import (
+    apply_overrides,
+    get_device,
+    load_config,
+    save_checkpoint,
+    set_seed,
+)
 
 
 def train_one_epoch(model, loader, optimizer, device):
@@ -69,19 +76,23 @@ def train(config):
     history, best_mask_map = [], -math.inf
     for epoch in range(1, settings["epochs"] + 1):
         learning_rate = optimizer.param_groups[0]["lr"]
+        started = time.perf_counter()
         train_loss = train_one_epoch(model, loaders["train"], optimizer, device)
         scheduler.step()
         val_metrics = evaluate_model(
             model, loaders["val"], device, config["inference"]["mask_threshold"]
         )
+        seconds = time.perf_counter() - started
         history.append(
             {"epoch": epoch, "learning_rate": learning_rate, "train_loss": train_loss}
             | {f"val_{name}": value for name, value in val_metrics.items()}
+            | {"seconds": round(seconds, 1)}
         )
         print(
             f"Epoch {epoch}/{settings['epochs']} | loss {train_loss:.4f} | lr {learning_rate:g}"
             f" | val box mAP {val_metrics['box_map']:.4f} | val mask mAP"
-            f" {val_metrics['mask_map']:.4f}"
+            f" {val_metrics['mask_map']:.4f} | {seconds:.0f} s",
+            flush=True,
         )
         # The task is segmentation, so the mask metric decides which epoch is kept.
         if val_metrics["mask_map"] > best_mask_map:
@@ -95,4 +106,12 @@ def train(config):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="configs/default.yaml")
-    train(load_config(parser.parse_args().config))
+    parser.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Override one config value, e.g. --set seed=7 --set data.root=/path (repeatable)",
+    )
+    args = parser.parse_args()
+    train(apply_overrides(load_config(args.config), args.set))

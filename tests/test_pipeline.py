@@ -11,6 +11,11 @@ from torch import nn
 from torchvision.models._api import WeightsEnum
 from torchvision.ops import FrozenBatchNorm2d, masks_to_boxes
 
+from pedestrian_maskrcnn.baseline import (
+    build_coco_person_model,
+    evaluate_coco_person,
+    keep_person_detections,
+)
 from pedestrian_maskrcnn.data import (
     PennFudanDataset,
     horizontal_flip,
@@ -23,7 +28,7 @@ from pedestrian_maskrcnn.evaluate import REPORTED_METRICS, evaluate, mean_averag
 from pedestrian_maskrcnn.model import build_model
 from pedestrian_maskrcnn.predict import Predictor
 from pedestrian_maskrcnn.train import train
-from pedestrian_maskrcnn.utils import load_checkpoint, save_checkpoint
+from pedestrian_maskrcnn.utils import apply_overrides, load_checkpoint, save_checkpoint
 
 HEIGHT, WIDTH = 64, 96
 # (left, top, right, bottom) with exclusive right and bottom, as used for array slicing.
@@ -363,3 +368,52 @@ def test_predict_returns_thresholded_masks_and_draws_them(trained, tmp_path):
     predictor.draw(image, known).save(tmp_path / "prediction.png")
     with Image.open(tmp_path / "prediction.png") as saved:
         assert saved.size == (WIDTH, HEIGHT) and saved.mode == "RGB"
+
+
+def test_overrides_set_nested_values_and_reject_unknown_keys():
+    config = {"seed": 42, "model": {"weights": "DEFAULT"}, "data": {"hflip_prob": 0.5}}
+    apply_overrides(config, ["seed=7", "model.weights=null", "data.hflip_prob=0"])
+    assert config == {"seed": 7, "model": {"weights": None}, "data": {"hflip_prob": 0}}
+    with pytest.raises(KeyError, match="Unknown config key"):
+        apply_overrides(config, ["model.wieghts=null"])
+    with pytest.raises(KeyError, match="Unknown config key"):
+        apply_overrides(config, ["nothing.weights=null"])
+    with pytest.raises(ValueError, match="section.key=value"):
+        apply_overrides(config, ["seed"])
+
+
+def test_person_filter_keeps_only_coco_person_detections():
+    output = {
+        "boxes": torch.tensor([[0.0, 0, 5, 5], [1, 1, 6, 6], [2, 2, 7, 7]]),
+        "labels": torch.tensor([1, 3, 1]),
+        "scores": torch.tensor([0.9, 0.8, 0.7]),
+        "masks": torch.rand(3, 1, HEIGHT, WIDTH),
+    }
+    kept = keep_person_detections(output)
+    assert kept["labels"].tolist() == [1, 1]
+    assert kept["scores"].tolist() == pytest.approx([0.9, 0.7])
+    assert torch.equal(kept["boxes"], output["boxes"][[0, 2]])
+    assert kept["masks"].shape == (2, 1, HEIGHT, WIDTH)
+
+
+def test_coco_person_baseline_reports_map_on_a_saved_split(trained, monkeypatch):
+    _, output_dir, data_root = trained
+    # Random weights of the COCO model's shapes stand in for the download.
+    torch.manual_seed(0)
+    stand_in = build_model(
+        **{**TINY_MODEL, "weights": "DEFAULT", "num_classes": 91}, load_pretrained=False
+    )
+    monkeypatch.setattr(
+        WeightsEnum, "get_state_dict", lambda *args, **kwargs: stand_in.state_dict()
+    )
+    model = build_coco_person_model(min_size=64, max_size=128)
+    assert model.detector.roi_heads.box_predictor.cls_score.out_features == 91
+
+    with torch.no_grad():
+        outputs = model.eval()([torch.rand(3, HEIGHT, WIDTH)])
+    assert set(outputs[0]["labels"].tolist()) <= {1}
+
+    config = tiny_config(data_root, output_dir)
+    report = evaluate_coco_person(config, load_split(output_dir / "split.json"), "test", model)
+    assert report["split"] == "test" and report["images"] == 2
+    assert all(0.0 <= report[name] <= 1.0 for name in REPORTED_METRICS)

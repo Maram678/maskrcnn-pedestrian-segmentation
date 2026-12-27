@@ -1,0 +1,35 @@
+# The original notebook's setup on this repository's split: ImageNet backbone only,
+# no flips, constant learning rate. Everything else is the same as default.yaml.
+# Results are not directly comparable with the original run (different split, best
+# validation epoch kept instead of the last one).
+seed: 42
+
+data:
+  root: data/PennFudanPed   # contains PNGImages/ and PedMasks/
+  val_size: 0.15            # changed: the original used a single 80/20 split
+  test_size: 0.15
+  batch_size: 2
+  num_workers: 2
+  hflip_prob: 0             # as the original run: no augmentation
+
+model:
+  # as the original run: ImageNet backbone; FPN, RPN and heads start from random values
+  weights: null
+  weights_backbone: IMAGENET1K_V1   # only used when weights is null
+  num_classes: 2            # background + pedestrian
+  hidden_layer: 256
+  min_size: 800             # torchvision defaults for the internal resize
+  max_size: 1333
+
+training:
+  epochs: 20
+  learning_rate: 0.005
+  momentum: 0.9
+  weight_decay: 0.0005
+  lr_step_size: 8           # has no effect while lr_gamma is 1.0
+  lr_gamma: 1.0             # as the original run: constant learning rate
+  output_dir: outputs/original_setup
+
+inference:
+  score_threshold: 0.5      # detections below this are not drawn by predict.py
+  mask_threshold: 0.5       # turns soft masks into binary masks

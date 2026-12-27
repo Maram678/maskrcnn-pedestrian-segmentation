@@ -98,8 +98,9 @@ def train(config):
         if val_metrics["mask_map"] > best_mask_map:
             best_mask_map = val_metrics["mask_map"]
             save_checkpoint(output_dir / "best.pt", model, config, epoch, val_metrics)
+        # Written after every epoch, so a long run that is stopped early keeps its curve.
+        (output_dir / "history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
 
-    (output_dir / "history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
     return history
 
 
